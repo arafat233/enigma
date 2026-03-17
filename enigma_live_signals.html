@@ -1,0 +1,289 @@
+// ══════════════════════════════════════════════════════════════════════════════
+// ICT ENIGMA LIVE — Pine Script Webhook Sender v6
+// Sends session H/L + current price + signal to your live dashboard
+// Paste this into TradingView → Pine Script Editor → Add to chart
+// Then create an Alert with webhook URL pointing to your Make.com endpoint
+// ══════════════════════════════════════════════════════════════════════════════
+//@version=6
+indicator("Enigma Live Sender", shorttitle="ENIGMA·LIVE", overlay=true, max_labels_count=200)
+
+// ─── INPUTS ───────────────────────────────────────────────────────────────────
+i_lookback = input.int(20,   "Session Lookback (bars)",  minval=5, maxval=200)
+i_min_wick = input.float(5,  "Min Wick (pts)",           minval=1, step=0.5)
+i_max_wick = input.float(15, "Max Wick (pts)",           minval=3, step=0.5)
+i_min_move = input.float(40, "Min Prior Move (pts)",     minval=10, step=5)
+i_sl_buf   = input.float(3,  "SL Buffer (pts)",          minval=1, step=0.5)
+i_tp1      = input.float(30, "TP1 (pts)",                minval=10, step=5)
+i_tp2      = input.float(60, "TP2 (pts)",                minval=20, step=5)
+i_tz       = input.string("America/New_York", "Timezone")
+i_show     = input.bool(true, "Show labels on chart")
+
+// ─── SESSION LEVELS ───────────────────────────────────────────────────────────
+s_high = ta.highest(high, i_lookback)
+s_low  = ta.lowest(low,   i_lookback)
+s_rng  = s_high - s_low
+s_ce   = s_low + s_rng * 0.50
+
+// Goldbach key levels
+gb_97 = s_low + s_rng * 0.97
+gb_89 = s_low + s_rng * 0.89
+gb_83 = s_low + s_rng * 0.83
+gb_71 = s_low + s_rng * 0.71
+gb_59 = s_low + s_rng * 0.59
+gb_41 = s_low + s_rng * 0.41
+gb_29 = s_low + s_rng * 0.29
+gb_17 = s_low + s_rng * 0.17
+gb_11 = s_low + s_rng * 0.11
+gb_3  = s_low + s_rng * 0.03
+ote_lo = s_low + s_rng * 0.62
+ote_hi = s_low + s_rng * 0.79
+
+// ─── TIME ─────────────────────────────────────────────────────────────────────
+eh  = hour(time, i_tz)
+em  = minute(time, i_tz)
+ehm = eh * 100 + em
+
+// Macro windows
+is_m1  = ehm >= 233  and ehm <= 300
+is_m2  = ehm >= 403  and ehm <= 430
+is_m3  = ehm >= 850  and ehm <= 910
+is_m4  = ehm >= 950  and ehm <= 1010   // Silver Bullet
+is_m5  = ehm >= 1050 and ehm <= 1110
+is_m6  = ehm >= 1150 and ehm <= 1210
+is_pm  = ehm >= 1400 and ehm <= 1430
+is_mac = is_m1 or is_m2 or is_m3 or is_m4 or is_m5 or is_m6 or is_pm
+
+// Macro window extended (15 min buffer)
+is_mac_zone = (ehm >= 220 and ehm <= 315) or (ehm >= 350 and ehm <= 445) or
+              (ehm >= 835 and ehm <= 925) or (ehm >= 935 and ehm <= 1025) or
+              (ehm >= 1035 and ehm <= 1125) or (ehm >= 1135 and ehm <= 1225) or
+              (ehm >= 1345 and ehm <= 1445)
+
+// ─── SIGNAL ENGINE ────────────────────────────────────────────────────────────
+uw = high - math.max(open, close)
+lw = math.min(open, close) - low
+
+var float last_ph = na
+var float last_pl = na
+ph = ta.pivothigh(high, 5, 5)
+pl = ta.pivotlow(low, 5, 5)
+if not na(ph)
+    last_ph := ph
+if not na(pl)
+    last_pl := pl
+
+s_rally = not na(last_pl) ? high - last_pl : 0.0
+b_drop  = not na(last_ph) ? last_ph - low  : 0.0
+
+sell_ok = uw >= i_min_wick and uw <= i_max_wick and close < open and
+          s_rally >= i_min_move and close > s_ce and is_mac_zone
+
+buy_ok  = lw >= i_min_wick and lw <= i_max_wick and close > open and
+          b_drop  >= i_min_move and close < s_ce and is_mac_zone
+
+// ─── TP / SL ──────────────────────────────────────────────────────────────────
+sell_sl  = high + i_sl_buf
+sell_tp1 = close - i_tp1
+sell_tp2 = close - i_tp2
+sell_tp3 = close > gb_89 ? gb_83 : close > gb_83 ? gb_71 : close > gb_71 ? gb_59 : s_ce
+sell_rr  = sell_sl - close > 0 ? math.round((close - sell_tp1) / (sell_sl - close), 1) : 0.0
+
+buy_sl   = low - i_sl_buf
+buy_tp1  = close + i_tp1
+buy_tp2  = close + i_tp2
+buy_tp3  = close < gb_11 ? gb_17 : close < gb_17 ? gb_29 : close < gb_29 ? gb_41 : s_ce
+buy_rr   = close - buy_sl > 0 ? math.round((buy_tp1 - close) / (close - buy_sl), 1) : 0.0
+
+// ─── SIGNAL QUALITY ───────────────────────────────────────────────────────────
+sell_q = s_rally >= 150 and uw >= 10 ? 3 : s_rally >= 80 and uw >= 7 ? 2 : 1
+buy_q  = b_drop  >= 150 and lw >= 10 ? 3 : b_drop  >= 80 and lw >= 7 ? 2 : 1
+
+sell_q_str = sell_q == 3 ? "PRIME" : sell_q == 2 ? "STRONG" : "VALID"
+buy_q_str  = buy_q  == 3 ? "PRIME" : buy_q  == 2 ? "STRONG" : "VALID"
+
+// ─── PLOT SIGNALS ON CHART ────────────────────────────────────────────────────
+// 6 separate calls — each with const size and const color (Pine Script v6 rule)
+plotshape(sell_ok and sell_q == 3, title="SELL PRIME",
+  style=shape.triangledown, location=location.abovebar,
+  color=color.new(#e83535, 0), size=size.normal, text="SELL")
+
+plotshape(sell_ok and sell_q == 2, title="SELL STRONG",
+  style=shape.triangledown, location=location.abovebar,
+  color=color.new(#f59e0b, 0), size=size.small, text="SELL")
+
+plotshape(sell_ok and sell_q == 1, title="SELL VALID",
+  style=shape.triangledown, location=location.abovebar,
+  color=color.new(#a78bfa, 0), size=size.tiny, text="S")
+
+plotshape(buy_ok and buy_q == 3, title="BUY PRIME",
+  style=shape.triangleup, location=location.belowbar,
+  color=color.new(#1db86a, 0), size=size.normal, text="BUY")
+
+plotshape(buy_ok and buy_q == 2, title="BUY STRONG",
+  style=shape.triangleup, location=location.belowbar,
+  color=color.new(#f59e0b, 0), size=size.small, text="BUY")
+
+plotshape(buy_ok and buy_q == 1, title="BUY VALID",
+  style=shape.triangleup, location=location.belowbar,
+  color=color.new(#a78bfa, 0), size=size.tiny, text="B")
+
+// ─── SIGNAL LABELS (full detail) ──────────────────────────────────────────────
+if sell_ok and i_show
+    l1 = "SELL " + sell_q_str
+    l2 = "Entry: " + str.tostring(math.round(close, 2))
+    l3 = "SL:    " + str.tostring(math.round(sell_sl, 2))
+    l4 = "TP1:   " + str.tostring(math.round(sell_tp1, 2)) + " [1:" + str.tostring(sell_rr) + "R]"
+    l5 = "TP2:   " + str.tostring(math.round(sell_tp2, 2))
+    l6 = "TP3:   " + str.tostring(math.round(sell_tp3, 2)) + " (GB)"
+    l7 = "Wick:  " + str.tostring(math.round(uw, 1)) + "pts | Rally: " + str.tostring(math.round(s_rally, 0)) + "pts"
+    lbl = l1 + "\\n" + l2 + "\\n" + l3 + "\\n" + l4 + "\\n" + l5 + "\\n" + l6 + "\\n" + l7
+    label.new(bar_index, high + i_sl_buf * 2,
+      text=lbl, color=color.new(#1a0808, 10),
+      textcolor=color.new(#ffcccc, 0),
+      style=label.style_label_down, size=size.small)
+
+if buy_ok and i_show
+    l1 = "BUY " + buy_q_str
+    l2 = "Entry: " + str.tostring(math.round(close, 2))
+    l3 = "SL:    " + str.tostring(math.round(buy_sl, 2))
+    l4 = "TP1:   " + str.tostring(math.round(buy_tp1, 2)) + " [1:" + str.tostring(buy_rr) + "R]"
+    l5 = "TP2:   " + str.tostring(math.round(buy_tp2, 2))
+    l6 = "TP3:   " + str.tostring(math.round(buy_tp3, 2)) + " (GB)"
+    l7 = "Wick:  " + str.tostring(math.round(lw, 1)) + "pts | Drop: " + str.tostring(math.round(b_drop, 0)) + "pts"
+    lbl = l1 + "\\n" + l2 + "\\n" + l3 + "\\n" + l4 + "\\n" + l5 + "\\n" + l6 + "\\n" + l7
+    label.new(bar_index, low - i_sl_buf * 2,
+      text=lbl, color=color.new(#081a0d, 10),
+      textcolor=color.new(#ccffdd, 0),
+      style=label.style_label_up, size=size.small)
+
+// ─── CONTINUOUS PLOTS ─────────────────────────────────────────────────────────
+plot(s_ce,    "CE 50%",      color=color.new(#c9a84c, 0),  linewidth=2)
+plot(s_high,  "Session H",   color=color.new(#e83535, 55), linewidth=1, style=plot.style_stepline)
+plot(s_low,   "Session L",   color=color.new(#1db86a, 55), linewidth=1, style=plot.style_stepline)
+plot(ote_hi,  "OTE High",    color=color.new(#7c6cf0, 75), linewidth=1)
+plot(ote_lo,  "OTE Low",     color=color.new(#7c6cf0, 75), linewidth=1)
+
+// ─── GOLDBACH LEVELS (barstate.islast) ────────────────────────────────────────
+if barstate.islast
+    bx = bar_index
+    lb = bar_index - i_lookback
+    TR = color.new(color.black, 100)
+    line.new(lb, gb_97, bx+8, gb_97, color=color.new(#e83535,60), style=line.style_dashed, width=1)
+    line.new(lb, gb_89, bx+8, gb_89, color=color.new(#f59e0b,60), style=line.style_dashed, width=1)
+    line.new(lb, gb_83, bx+8, gb_83, color=color.new(#1db86a,60), style=line.style_dashed, width=1)
+    line.new(lb, gb_71, bx+8, gb_71, color=color.new(#7c6cf0,60), style=line.style_dashed, width=1)
+    line.new(lb, gb_59, bx+8, gb_59, color=color.new(#38bdf8,60), style=line.style_dashed, width=1)
+    line.new(lb, gb_41, bx+8, gb_41, color=color.new(#38bdf8,60), style=line.style_dashed, width=1)
+    line.new(lb, gb_29, bx+8, gb_29, color=color.new(#7c6cf0,70), style=line.style_dashed, width=1)
+    line.new(lb, gb_17, bx+8, gb_17, color=color.new(#1db86a,70), style=line.style_dashed, width=1)
+    line.new(lb, gb_11, bx+8, gb_11, color=color.new(#f59e0b,70), style=line.style_dashed, width=1)
+    line.new(lb, gb_3,  bx+8, gb_3,  color=color.new(#e83535,70), style=line.style_dashed, width=1)
+    label.new(bx+9, gb_97, "97% RB",   color=TR, textcolor=color.new(#e83535,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_89, "89% OB",   color=TR, textcolor=color.new(#f59e0b,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_83, "83% FVG",  color=TR, textcolor=color.new(#1db86a,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_71, "71% LV",   color=TR, textcolor=color.new(#7c6cf0,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_59, "59% BB",   color=TR, textcolor=color.new(#38bdf8,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_41, "41% BB",   color=TR, textcolor=color.new(#38bdf8,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_29, "29% LV",   color=TR, textcolor=color.new(#7c6cf0,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_17, "17% FVG",  color=TR, textcolor=color.new(#1db86a,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_11, "11% OB",   color=TR, textcolor=color.new(#f59e0b,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, gb_3,  "3% RB",    color=TR, textcolor=color.new(#e83535,20), style=label.style_label_right, size=size.tiny)
+    label.new(bx+9, s_ce,  "CE 50% ◆", color=TR, textcolor=color.new(#c9a84c,0),  style=label.style_label_right, size=size.small)
+
+// ─── MACRO BACKGROUND ─────────────────────────────────────────────────────────
+bgcolor(is_mac ? color.new(#38bdf8, 91) : na, title="Macro Window")
+bgcolor(is_m4  ? color.new(#e83535, 87) : na, title="Silver Bullet")
+
+// ─── AMD PHASE LABELS ─────────────────────────────────────────────────────────
+var bool la=false, ll=false, ln=false, lsb=false
+if hour(time, i_tz)==0 and minute(time, i_tz)==0
+    la  := false
+    ll  := false
+    ln  := false
+    lsb := false
+is_asia_s   = (hour(time,i_tz)>=20 or hour(time,i_tz)<2)
+is_london_s = hour(time,i_tz)>=2 and hour(time,i_tz)<7
+is_ny_s     = hour(time,i_tz)>=7 and hour(time,i_tz)<13
+if is_asia_s and not la
+    label.new(bar_index, high, "A — ACCUMULATE", color=color.new(#7c6cf0,75), textcolor=color.white, style=label.style_label_down, size=size.small)
+    la:=true
+if is_london_s and not ll
+    label.new(bar_index, high, "M — MANIPULATE", color=color.new(#f59e0b,75), textcolor=color.white, style=label.style_label_down, size=size.small)
+    ll:=true
+if is_ny_s and not ln
+    label.new(bar_index, high, "D — DISTRIBUTE", color=color.new(#1db86a,75), textcolor=color.white, style=label.style_label_down, size=size.small)
+    ln:=true
+if is_m4 and not lsb
+    label.new(bar_index, low, "◆ Silver Bullet 09:50", color=color.new(#e83535,80), textcolor=color.white, style=label.style_label_up, size=size.tiny)
+    lsb:=true
+
+// ─── ALERTS (for webhook) ─────────────────────────────────────────────────────
+// IMPORTANT: Use the message format below when creating alerts in TradingView
+// Set webhook URL to your Make.com / n8n / Pipedream endpoint
+
+alertcondition(sell_ok,
+  title   = "ENIGMA SELL Signal",
+  message = '{"type":"SELL","h":{{high}},"l":{{low}},"c":{{close}},"o":{{open}},"t":"{{timenow}}"}')
+
+alertcondition(buy_ok,
+  title   = "ENIGMA BUY Signal",
+  message = '{"type":"BUY","h":{{high}},"l":{{low}},"c":{{close}},"o":{{open}},"t":"{{timenow}}"}')
+
+alertcondition(sell_ok or buy_ok,
+  title   = "ENIGMA Any Signal",
+  message = '{"type":"SIGNAL","h":{{high}},"l":{{low}},"c":{{close}},"o":{{open}},"t":"{{timenow}}"}')
+
+// alert() for dynamic messages with calculated TP/SL (fires on bar close)
+if sell_ok
+    s1 = "ENIGMA SELL " + sell_q_str
+    s2 = " | Entry:" + str.tostring(math.round(close,    2))
+    s3 = " SL:"      + str.tostring(math.round(sell_sl,  2))
+    s4 = " TP1:"     + str.tostring(math.round(sell_tp1, 2))
+    s5 = " TP2:"     + str.tostring(math.round(sell_tp2, 2))
+    s6 = " RR:1:"    + str.tostring(sell_rr)
+    alert(s1 + s2 + s3 + s4 + s5 + s6, alert.freq_once_per_bar_close)
+
+if buy_ok
+    b1 = "ENIGMA BUY " + buy_q_str
+    b2 = " | Entry:" + str.tostring(math.round(close,   2))
+    b3 = " SL:"      + str.tostring(math.round(buy_sl,  2))
+    b4 = " TP1:"     + str.tostring(math.round(buy_tp1, 2))
+    b5 = " TP2:"     + str.tostring(math.round(buy_tp2, 2))
+    b6 = " RR:1:"    + str.tostring(buy_rr)
+    alert(b1 + b2 + b3 + b4 + b5 + b6, alert.freq_once_per_bar_close)
+
+// ─── STATS TABLE ──────────────────────────────────────────────────────────────
+var int cs=0, cb=0
+if sell_ok
+    cs:=cs+1
+if buy_ok
+    cb:=cb+1
+
+var table tbl = table.new(position.top_right, 2, 12,
+  bgcolor=color.new(#0d1018,5),
+  border_color=color.new(#c9a84c,40), border_width=1,
+  frame_color=color.new(#c9a84c,50), frame_width=1)
+
+if barstate.islast
+    table.cell(tbl,0,0,"ENIGMA LIVE",      text_color=color.new(#c9a84c,0), text_size=size.small, bgcolor=color.new(#0d1018,5))
+    table.cell(tbl,1,0,"P+Q=100",          text_color=color.new(#c9a84c,50),text_size=size.tiny,  bgcolor=color.new(#0d1018,5))
+    table.cell(tbl,0,1,"Session High",     text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,1,str.tostring(math.round(s_high,2)), text_color=color.new(#e83535,0), text_size=size.tiny)
+    table.cell(tbl,0,2,"CE  50%",          text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,2,str.tostring(math.round(s_ce,2)),   text_color=color.new(#c9a84c,0), text_size=size.tiny)
+    table.cell(tbl,0,3,"Session Low",      text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,3,str.tostring(math.round(s_low,2)),  text_color=color.new(#1db86a,0), text_size=size.tiny)
+    table.cell(tbl,0,4,"OTE Zone",         text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,4,str.tostring(math.round(ote_lo,0))+" - "+str.tostring(math.round(ote_hi,0)), text_color=color.new(#7c6cf0,0), text_size=size.tiny)
+    table.cell(tbl,0,5,"SELL signals",     text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,5,str.tostring(cs),   text_color=color.new(#e83535,0), text_size=size.tiny)
+    table.cell(tbl,0,6,"BUY  signals",     text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,6,str.tostring(cb),   text_color=color.new(#1db86a,0), text_size=size.tiny)
+    table.cell(tbl,0,7,"Range",            text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,7,str.tostring(math.round(s_rng,2))+" pts", text_color=color.new(#c9a84c,0), text_size=size.tiny)
+    table.cell(tbl,0,8,"Macro Now",        text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,8,is_m4?"SILVER BULLET ◆":is_mac?"MACRO ACTIVE":"---", text_color=is_mac?color.new(#38bdf8,0):color.new(#3a3830,0), text_size=size.tiny)
+    table.cell(tbl,0,9,"Bias",             text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,9,close>s_ce?"SELL (Premium)":"BUY (Discount)", text_color=close>s_ce?color.new(#e83535,0):color.new(#1db86a,0), text_size=size.tiny)
+    table.cell(tbl,0,10,"Gann CE level",   text_color=color.new(#7a7468,0), text_size=size.tiny)
+    table.cell(tbl,1,10,str.tostring(math.round(math.pow(math.sqrt(s_ce),2),2)), text_color=color.new(#c9a84c,0), text_size=size.tiny)
